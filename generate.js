@@ -20,6 +20,8 @@ const PROGRESS_FILE = path.join(__dirname, 'progress.txt');
 const STATS_FILE = path.join(__dirname, 'stats.json');
 const BATCH_SIZE = parseInt(process.env.BATCH_SIZE || '50');
 const FORCE_REGEN = process.env.FORCE_REGEN === 'true';
+// 工作流“替换（覆盖）”选项：已存在同名 lua 时重新生成并覆盖，而不是跳过
+const REPLACE_EXISTING = process.env.REPLACE_EXISTING === 'true' || FORCE_REGEN;
 const MODE = process.env.MODE || 'all';
 const SINGLE_APPID = process.env.SINGLE_APPID;
 const BATCH_APPIDS = process.env.BATCH_APPIDS;
@@ -339,10 +341,13 @@ async function processAppId(appId) {
   const luaPath = path.join(LUA_DIR, `${appId}.lua`);
   const appIdNum = parseInt(appId);
   stats.total++;
-  if (IS_BATCH_OR_SINGLE && fs.existsSync(luaPath) && !FORCE_REGEN) {
-    console.log(`  ⏭️ 已存在 lua 文件，跳过（如需重新生成请设置 FORCE_REGEN=true）`);
+  if (IS_BATCH_OR_SINGLE && fs.existsSync(luaPath) && !REPLACE_EXISTING) {
+    console.log(`  ⏭️ 已存在 lua 文件，跳过（如需重新生成请把工作流模式选为“替换（覆盖）”或设置 FORCE_REGEN=true）`);
     stats.skipped++;
     return;
+  }
+  if (IS_BATCH_OR_SINGLE && fs.existsSync(luaPath)) {
+    console.log(`  ♻️ 已存在 lua 文件，按“替换”模式重新生成并覆盖`);
   }
   // Steam Store API 获取 DLC 和价格（调两次合并）
   const appData = await getAppInfo(appId);
@@ -453,6 +458,7 @@ async function main() {
   console.log('🤖 hhuijk Lua 批量生成脚本 [双次验证版]');
   if (SINGLE_APPID) {
     console.log(`🎯 单个生成模式: AppID ${SINGLE_APPID}`);
+    console.log(`♻️ 已存在文件时: ${REPLACE_EXISTING ? '替换（覆盖）' : '默认（跳过）'}`);
   } else if (BATCH_APPIDS) {
     console.log(`📦 批量生成模式: ${allAppIds.length} 个 AppID`);
     console.log(`📦 列表: ${allAppIds.join(', ')}`);
