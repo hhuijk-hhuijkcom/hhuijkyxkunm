@@ -10,7 +10,9 @@ try {
   process.exit(1);
 }
 process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
-const LUA_DIR = path.join(__dirname, 'lua');
+// lua 目录轮转：每个目录最多 1000 个 lua 文件，满了依次写入 lua1、lua2、lua3、lua4
+const LUA_DIRS = ['lua', 'lua1', 'lua2', 'lua3', 'lua4'].map(d => path.join(__dirname, d));
+const MAX_LUA_PER_DIR = 1000;
 const APPIDS_FILE = path.join(__dirname, 'appids.txt');
 const PAID_NO_KEY_FILE = path.join(__dirname, 'paid_no_key_ids.txt');
 const FAILED_FILE = path.join(__dirname, 'failed_ids.txt');
@@ -31,7 +33,36 @@ const depotKeys = JSON.parse(fs.readFileSync(DEPOT_KEYS_FILE, 'utf-8'));
 const accessTokens = fs.existsSync(ACCESS_TOKENS_FILE)
   ? JSON.parse(fs.readFileSync(ACCESS_TOKENS_FILE, 'utf-8'))
   : {};
-if (!fs.existsSync(LUA_DIR)) fs.mkdirSync(LUA_DIR, { recursive: true });
+LUA_DIRS.forEach(dir => fs.mkdirSync(dir, { recursive: true }));
+
+function countLuaFiles(dir) {
+  try {
+    return fs.readdirSync(dir).filter(f => f.toLowerCase().endsWith('.lua')).length;
+  } catch (_) {
+    return 0;
+  }
+}
+// 在所有 lua 目录中查找同名 lua 文件（lua → lua1 → ... → lua4）
+function findExistingLua(appId) {
+  for (const dir of LUA_DIRS) {
+    const p = path.join(dir, `${appId}.lua`);
+    if (fs.existsSync(p)) return p;
+  }
+  return null;
+}
+let allLuaDirsFullWarned = false;
+// 选择写入目录：第一个未满 1000 个 lua 文件的目录
+function pickLuaDir() {
+  for (let i = 0; i < LUA_DIRS.length - 1; i++) {
+    if (countLuaFiles(LUA_DIRS[i]) < MAX_LUA_PER_DIR) return LUA_DIRS[i];
+  }
+  const last = LUA_DIRS[LUA_DIRS.length - 1];
+  if (countLuaFiles(last) >= MAX_LUA_PER_DIR && !allLuaDirsFullWarned) {
+    allLuaDirsFullWarned = true;
+    console.log(`  ⚠️ 所有 lua 目录都已达到 ${MAX_LUA_PER_DIR} 个文件，继续写入 ${path.basename(last)}`);
+  }
+  return last;
+}
 // 根据模式选择 AppID 列表
 let allAppIds = [];
 let currentListFile = '';
@@ -338,17 +369,35 @@ async function sendNotification(stats) {
 }
 
 async function processAppId(appId) {
-  const luaPath = path.join(LUA_DIR, `${appId}.lua`);
   const appIdNum = parseInt(appId);
   stats.total++;
-  if (IS_BATCH_OR_SINGLE && fs.existsSync(luaPath) && !REPLACE_EXISTING) {
-    console.log(`  ⏭️ 已存在 lua 文件，跳过（如需重新生成请把工作流模式选为“替换（覆盖）”或设置 FORCE_REGEN=true）`);
+  // 在所有 lua 目录里找已存在的同名文件
+  const existingPath = findExistingLua(appId);
+  const existingLabel = existingPath ? path.relative(__dirname, existingPath).replace(/\\/g, '/') : '';
+  if (IS_BATCH_OR_SINGLE && existingPath && !REPLACE_EXISTING) {
+    console.log(`  ⏭️ 已存在 ${existingLabel}，跳过（如需重新生成请把工作流模式选为“替换（覆盖）”或设置 FORCE_REGEN=true）`);
     stats.skipped++;
     return;
   }
-  if (IS_BATCH_OR_SINGLE && fs.existsSync(luaPath)) {
-    console.log(`  ♻️ 已存在 lua 文件，按“替换”模式重新生成并覆盖`);
+  if (existingPath) {
+    console.log(`  ♻️ 已存在 ${existingLabel}，按“替换（覆盖）”模式重新生成并比对差异`);
   }
+  // 写 lua：已存在则原地比对覆盖（有差异才写），不存在则写入未满 1000 个的目录
+  const writeLua = (luaContent, depotCount, dlcCount) => {
+    const luaPath = existingPath || path.join(pickLuaDir(), `${appId}.lua`);
+    if (existingPath) {
+      let oldContent = '';
+      try { oldContent = fs.readFileSync(existingPath, 'utf-8'); } catch (_) {}
+      if (oldContent === luaContent) {
+        console.log(`  ⏸️ 生成内容与 ${existingLabel} 无差异，保持不变`);
+        return false;
+      }
+      console.log(`  ✏️ 生成内容与 ${existingLabel} 有差异，已替换`);
+    }
+    fs.writeFileSync(luaPath, luaContent);
+    console.log(`  ✅ 生成完成 → ${path.relative(__dirname, luaPath).replace(/\\/g, '/')} (${depotCount} depots, ${dlcCount} DLC)`);
+    return true;
+  };
   // Steam Store API 获取 DLC 和价格（调两次合并）
   const appData = await getAppInfo(appId);
   const dlcList = (appData && appData.dlc && Array.isArray(appData.dlc)) ? appData.dlc : [];
@@ -401,9 +450,8 @@ async function processAppId(appId) {
       stats.freeGame++;
     }
     const luaContent = generateLuaContent(appId, depotIds, dlcList, dlcDepotMap);
-    fs.writeFileSync(luaPath, luaContent);
-    console.log(`  ✅ 生成完成 (${depotIds.length} depots, ${dlcList.length} DLC)`);
-    stats.success++;
+    if (writeLua(luaContent, depotIds.length, dlcList.length)) stats.success++;
+    else stats.skipped++;
     if (hasAnyKey) {
       paidNoKeyIds = paidNoKeyIds.filter(id => id !== appId);
     }
@@ -413,10 +461,10 @@ async function processAppId(appId) {
     if (hasAnyKey) {
       console.log(`  🔓 已获得密钥！开始生成`);
       const luaContent = generateLuaContent(appId, depotIds, dlcList, dlcDepotMap);
-      fs.writeFileSync(luaPath, luaContent);
-      console.log(`  ✅ 生成完成，从付费无密钥列表中移除`);
-      stats.success++;
+      if (writeLua(luaContent, depotIds.length, dlcList.length)) stats.success++;
+      else stats.skipped++;
       stats.gotKeyNow++;
+      console.log(`  🔓 已从付费无密钥列表中移除`);
       paidNoKeyIds = paidNoKeyIds.filter(id => id !== appId);
     } else {
       if (!free) {
@@ -425,8 +473,8 @@ async function processAppId(appId) {
       } else {
         console.log(`  🆓 免费游戏，生成 lua`);
         const luaContent = generateLuaContent(appId, depotIds, dlcList, dlcDepotMap);
-        fs.writeFileSync(luaPath, luaContent);
-        stats.success++;
+        if (writeLua(luaContent, depotIds.length, dlcList.length)) stats.success++;
+        else stats.skipped++;
         stats.freeGame++;
         paidNoKeyIds = paidNoKeyIds.filter(id => id !== appId);
       }
@@ -446,9 +494,8 @@ async function processAppId(appId) {
     stats.freeGame++;
   }
   const luaContent = generateLuaContent(appId, depotIds, dlcList, dlcDepotMap);
-  fs.writeFileSync(luaPath, luaContent);
-  console.log(`  ✅ 生成完成 (${depotIds.length} depots, ${dlcList.length} DLC)`);
-  stats.success++;
+  if (writeLua(luaContent, depotIds.length, dlcList.length)) stats.success++;
+  else stats.skipped++;
   failedIds = failedIds.filter(id => id !== appId);
 }
 
@@ -470,6 +517,11 @@ async function main() {
     console.log(`📦 批次大小: ${BATCH_SIZE}`);
     console.log(`🔄 强制重新生成: ${FORCE_REGEN}`);
   }
+  console.log('📂 lua 目录用量:');
+  LUA_DIRS.forEach(dir => {
+    const n = countLuaFiles(dir);
+    console.log(`   ${path.basename(dir)}: ${n}/${MAX_LUA_PER_DIR}${n >= MAX_LUA_PER_DIR ? ' (已满)' : ''}`);
+  });
   console.log('========================================\n');
   if (allAppIds.length === 0) {
     console.log('⚠️ 没有需要处理的 AppID');
