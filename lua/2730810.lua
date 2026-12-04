@@ -1,0 +1,11 @@
+--H-huijk
+--主游戏APPID: 2730810
+addappid(2730810,0,"fcdd8d44e2ee5ba58e19110cdb6d214ab2a9f666ee09deb7c3d6d5aec10101f1") -- 主游戏
+
+--depotsID
+addappid(228989,0,"ad69276eb476cf06c40312df7376d63deac0c838b9a2767005be8bb306ffb853")
+addappid(229007,0,"eba9fa9ff4f811929c119074450f49f739113bcae9317ded9bea262aa21ec58d")
+addappid(2730811,0,"57f111c74135e33030a503760d3e9e3c2e6b5f01acbc60cc62e4f231a50435bc")
+
+--无仓库DLC
+addappid(2730812)
