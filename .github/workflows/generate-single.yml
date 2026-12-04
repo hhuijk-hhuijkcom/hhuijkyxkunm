@@ -44,4 +44,8 @@ jobs:
           branch: main
           file_patterns: |
             lua/${{ inputs.app_id }}.lua
+            lua1/${{ inputs.app_id }}.lua
+            lua2/${{ inputs.app_id }}.lua
+            lua3/${{ inputs.app_id }}.lua
+            lua4/${{ inputs.app_id }}.lua
             paid_no_key_ids.txt
