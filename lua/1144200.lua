@@ -18,3 +18,4 @@ addappid(3015760) -- DLC
 addappid(3174120) -- DLC
 addappid(4224910) -- DLC
 addappid(5326990) -- DLC
+addappid(5354180) -- DLC
