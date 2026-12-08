@@ -1,4 +1,4 @@
-name: Sync SteamToolbox keys
+name: 获取key
 
 on:
   schedule:
