@@ -1,0 +1,16 @@
+--H-huijk
+--主游戏APPID: 2460070
+addappid(2460070,0,"d48238379879b59354a5be33ed48764c0e413f4a8bb2baef7e0d072aca71081c") -- 主游戏
+
+--depotsID
+addappid(2460071,0,"93a04e611c871594f0084a3866fb12bdebd033ac2cdecc94d596b9020313d7f3")
+addappid(3331471,0,"fa0f4a7243419084f247574033cbd118c40d37114e0d91dd87331d80c4da49da")
+addappid(3331472,0,"1b9524cf6e42545496bcb5b737663450b35ba58b6c5cd4dba84560c29add81dc")
+addappid(3331481,0,"4645bdde41aca3d181b1c41abe7bc8fe7eec43cb2a640b13110ed1494cd29f7a")
+addappid(4510501,0,"ee1168c20a8003370aa1f87c3bfb35ccf4a230b4f9bb6e05bb8acd4de1e0ef31")
+addappid(4510502,0,"70a26455ca23f0abff03088964cfc87bedf7ee18af57502a314e665c886e2c81")
+
+--有多个子仓库的DLC ID都有密钥
+addappid(3331470) -- 有2个子仓库且都有密钥
+addappid(3331480) -- 唯一子仓库与DLC ID不同且有密钥
+addappid(4510500) -- 有2个子仓库且都有密钥
