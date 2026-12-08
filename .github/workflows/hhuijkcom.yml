@@ -183,8 +183,14 @@ jobs:
                   print("SKIP ROOT: {}（sync_root=false，只做快照）".format(out_name))
                   stats[key] = (0, 0, "-", "snapshot-only")
 
-          # ---------- 4) 归档快照：只在有实际变化时新增目录，避免每天堆重复文件 ----------
-          if changed or not SYNC_ROOT:
+          # ---------- 4) 归档快照：有实际变化、或还没有任何快照时才新增目录 ----------
+          existing_snapshots = []
+          if os.path.isdir(ARCHIVE_ROOT):
+              existing_snapshots = [d for d in os.listdir(ARCHIVE_ROOT)
+                                    if os.path.isdir(os.path.join(ARCHIVE_ROOT, d))]
+          need_snapshot = changed or (not SYNC_ROOT) or (not existing_snapshots)
+
+          if need_snapshot:
               base_dir = os.path.join(ARCHIVE_ROOT, ARCHIVE_NAME or now.strftime("%Y%m%d-%H%M%S"))
               out_dir, n = base_dir, 1
               while os.path.isdir(out_dir) and os.listdir(out_dir):
@@ -225,8 +231,8 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add keys
-          git add -A -- appaccesstokens.json depotkeys.json
+          if [ -d keys ]; then git add -A -- keys; fi
+          git add -A -- appaccesstokens.json depotkeys.json 2>/dev/null || true
           if git diff --cached --quiet; then
             echo "No changes, skip commit."
             exit 0
