@@ -1,0 +1,57 @@
+name: Fetch Steam Ranking
+
+# 定时抓取 Steam 实时榜单（热销/特惠/新品/热门），保存成 JSON 并提交回仓库
+# 生成文件：data/steam-ranking.json（字段与 Steam featuredcategories 接口一致）
+
+on:
+  schedule:
+    # 每 6 小时跑一次（UTC 时间，0 点 / 6 点 / 12 点 / 18 点）
+    - cron: '0 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Fetch Steam rankings
+        run: |
+          mkdir -p data
+          curl -fsSL --retry 3 --retry-delay 5 --max-time 30 \
+            -H 'User-Agent: hhuijk-app' \
+            -H 'Accept: application/json' \
+            "https://store.steampowered.com/api/featuredcategories?cc=cn&l=schinese" \
+            -o data/steam-ranking.json
+          ls -lh data/steam-ranking.json
+
+      - name: Verify JSON
+        run: |
+          node -e "
+            const fs = require('fs');
+            const raw = fs.readFileSync('data/steam-ranking.json', 'utf8');
+            if (raw.length < 5000) { console.error('响应太小，疑似被拦截'); process.exit(1); }
+            const d = JSON.parse(raw);
+            const sections = ['top_sellers', 'specials', 'new_releases', 'featured_win']
+              .filter(k => d[k] && Array.isArray(d[k].items));
+            if (!sections.length) { console.error('没有拿到任何榜单区块'); process.exit(1); }
+            console.log('榜单区块:', sections.join(', '));
+            for (const k of sections) console.log(' ', k, d[k].items.length, '项');
+          "
+
+      - name: Commit and push
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add data/steam-ranking.json
+          if git diff --cached --quiet; then
+            echo "榜单无变化，跳过提交"
+            exit 0
+          fi
+          git commit -m "chore: 更新 Steam 榜单 $(date -u +'%Y-%m-%d %H:%M UTC')"
+          git push
