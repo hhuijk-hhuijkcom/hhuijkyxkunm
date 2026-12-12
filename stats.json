@@ -1,13 +1,13 @@
 {
   "total": 1,
-  "success": 1,
+  "success": 0,
   "skipped": 0,
   "failed": 0,
-  "noKey": 0,
+  "noKey": 1,
   "freeGame": 0,
   "gotKeyNow": 0,
   "stillNoKey": 0,
   "mode": "single",
-  "startTime": "2026-12-12T10:42:29.703Z",
-  "endTime": "2026-12-12T10:42:34.446Z"
+  "startTime": "2026-12-12T13:37:58.015Z",
+  "endTime": "2026-12-12T13:38:06.112Z"
 }
