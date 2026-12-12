@@ -1,14 +1,25 @@
 name: 添加 depotkeys
 
 # 放到 hhuijkyxkunm 仓库的 .github/workflows/add-depotkeys.yml
-# 用途：手动填入新的 depotId=密钥，自动按 depotId 数字顺序插入 depotkeys.json
+# 两种用法：
+#   1. 把 addappid(...) 写进 data/keyshuru 并提交 → 自动合并进 depotkeys.json 并清空该文件
+#   2. Actions 里手动运行，选 file（读 data/keyshuru）或 manual（直接粘贴密钥）
 
 on:
   workflow_dispatch:
     inputs:
-      keys:
-        description: '要添加的密钥：每行一条 addappid(depotId, 1, "密钥")，也支持 depotId=密钥 或 JSON'
+      mode:
+        description: '密钥来源'
         required: true
+        default: 'file'
+        type: choice
+        options:
+          - 'file'
+          - 'manual'
+      keys:
+        description: 'manual 模式下的密钥：每行 addappid(depotId, 1, "密钥")，也支持 depotId=密钥 或 JSON'
+        required: false
+        default: ''
         type: string
       force:
         description: 'depotId 已存在时是否覆盖（false 则跳过）'
@@ -30,6 +41,9 @@ on:
         description: '提交说明（留空自动生成）'
         required: false
         type: string
+  push:
+    paths:
+      - data/keyshuru
 
 permissions:
   contents: write
@@ -55,18 +69,40 @@ jobs:
       - name: 合并新密钥
         id: merge
         env:
+          INPUT_MODE: ${{ inputs.mode }}
           INPUT_KEYS: ${{ inputs.keys }}
           INPUT_FORCE: ${{ inputs.force }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
         run: |
           python3 - <<'PY'
           import json, os, re, sys
           from pathlib import Path
 
           FILE = Path('depotkeys.json')
+          QUEUE = Path('data/keyshuru')
+          mode = (os.environ.get('INPUT_MODE') or 'file').strip().lower()
           raw = os.environ.get('INPUT_KEYS', '') or ''
           force = (os.environ.get('INPUT_FORCE', 'false') or '').strip().lower() == 'true'
+          dry_run = (os.environ.get('INPUT_DRY_RUN', 'false') or '').strip().lower() == 'true'
+          file_used = False
 
-          # 解析输入：优先按整段 JSON，否则按每行 depotId=密钥
+          # 文件模式：读取 data/keyshuru（manual 模式未填内容时也回退到文件）
+          if mode == 'file' or not raw.strip():
+              if QUEUE.exists():
+                  raw = QUEUE.read_text(encoding='utf-8')
+                  file_used = True
+
+          if not raw.strip():
+              print('data/keyshuru 为空，没有待处理密钥，跳过。')
+              summary = Path(os.environ.get('GITHUB_STEP_SUMMARY', '/dev/null'))
+              with summary.open('a', encoding='utf-8') as f:
+                  f.write('## depotkeys 更新结果\n\n- 没有待处理密钥，未做修改\n')
+              out = Path(os.environ['GITHUB_OUTPUT'])
+              with out.open('a', encoding='utf-8') as f:
+                  f.write('changed=false\ncleared=false\nadded=0\nupdated=0\nskipped=0\n')
+              sys.exit(0)
+
+          # 解析输入：优先按整段 JSON，否则逐行解析
           entries = {}
           text = raw.strip()
           if text.startswith('{'):
@@ -144,25 +180,38 @@ jobs:
               with FILE.open('w', encoding='utf-8', newline='\n') as f:
                   json.dump(ordered, f, indent=2, ensure_ascii=False)
                   f.write('\n')
+              with FILE.open('r', encoding='utf-8') as f:
+                  json.load(f)  # 写入后再校验一次
+
+          # 文件模式且成功处理：清空队列文件，避免下次重复合并
+          cleared = False
+          if file_used and valid and not dry_run:
+              QUEUE.write_text('', encoding='utf-8')
+              cleared = True
 
           def fmt(ids):
               return ', '.join(ids) if ids else '无'
 
+          print(f'来源：{"data/keyshuru" if file_used else "手动输入"}')
           print(f'新增：{fmt(added)}')
           print(f'覆盖：{fmt(updated)}')
           print(f'跳过（已存在）：{fmt(skipped)}')
+          print(f'已清空队列：{"是" if cleared else "否"}')
 
           summary = Path(os.environ.get('GITHUB_STEP_SUMMARY', '/dev/null'))
           with summary.open('a', encoding='utf-8') as f:
               f.write('## depotkeys 更新结果\n\n')
+              f.write(f'- 来源：{"data/keyshuru" if file_used else "手动输入"}\n')
               f.write(f'- 新增：{fmt(added)}\n')
               f.write(f'- 覆盖：{fmt(updated)}\n')
               f.write(f'- 跳过：{fmt(skipped)}\n')
+              f.write(f'- 已清空队列：{"是" if cleared else "否"}\n')
               f.write(f'- 当前总条数：{len(ordered)}\n')
 
           out = Path(os.environ['GITHUB_OUTPUT'])
           with out.open('a', encoding='utf-8') as f:
               f.write(f'changed={"true" if changed else "false"}\n')
+              f.write(f'cleared={"true" if cleared else "false"}\n')
               f.write(f'added={len(added)}\n')
               f.write(f'updated={len(updated)}\n')
               f.write(f'skipped={len(skipped)}\n')
@@ -173,13 +222,17 @@ jobs:
         run: python3 -c "import json;json.load(open('depotkeys.json',encoding='utf-8'));print('depotkeys.json 合法')"
 
       - name: 提交并推送
-        if: steps.merge.outputs.changed == 'true' && inputs.dry_run != 'true'
+        if: (steps.merge.outputs.changed == 'true' || steps.merge.outputs.cleared == 'true') && inputs.dry_run != 'true'
         env:
           COMMIT_MESSAGE: ${{ inputs.commit_message }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add depotkeys.json
+          git add depotkeys.json data/keyshuru
+          if git diff --cached --quiet; then
+            echo "没有需要提交的改动"
+            exit 0
+          fi
           MSG="$COMMIT_MESSAGE"
           if [ -z "$MSG" ]; then
             MSG="更新 depotkeys：新增 ${{ steps.merge.outputs.added }} 个，覆盖 ${{ steps.merge.outputs.updated }} 个"
@@ -188,5 +241,5 @@ jobs:
           git push
 
       - name: 预览（未提交）
-        if: steps.merge.outputs.changed == 'true' && inputs.dry_run == 'true'
-        run: echo "dry_run 已开启：结果仅预览，未提交。"
+        if: (steps.merge.outputs.changed == 'true' || steps.merge.outputs.cleared == 'true') && inputs.dry_run == 'true'
+        run: echo "dry_run 已开启：结果仅预览，未提交，队列文件未清空。"
