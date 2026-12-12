@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       keys:
-        description: '要添加的密钥：每行一个 depotId=密钥（也支持粘贴 {"depotId":"密钥"} JSON）'
+        description: '要添加的密钥：每行一条 addappid(depotId, 1, "密钥")，也支持 depotId=密钥 或 JSON'
         required: true
         type: string
       force:
@@ -82,12 +82,22 @@ jobs:
                   line = line.strip().strip(',').strip()
                   if not line or line.startswith('#'):
                       continue
+                  # lua 格式：addappid(4107691, 1, "030d...") / addappid(4107691, "030d...")
+                  if line.lower().startswith('addappid('):
+                      inner = line[line.index('(') + 1:line.rindex(')')]
+                      parts = [p.strip() for p in inner.split(',')]
+                      k = parts[0].strip().strip('"')
+                      keys_found = re.findall(r'[0-9a-fA-F]{64}', inner)
+                      if keys_found:
+                          entries[k] = keys_found[-1]
+                      # 没有密钥的 addappid(depotId) 是 manifest 行，直接跳过
+                      continue
                   if '=' in line:
                       k, v = line.split('=', 1)
                   elif re.search(r'\s', line):
                       k, v = re.split(r'\s+', line, 1)
                   else:
-                      print(f'::error::第 {line_no} 行格式不对：{line}（应为 depotId=密钥）')
+                      print(f'::error::第 {line_no} 行格式不对：{line}（应为 addappid(depotId, 1, "密钥") 或 depotId=密钥）')
                       sys.exit(1)
                   entries[k.strip().strip('"')] = v.strip().strip('"')
 
