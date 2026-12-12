@@ -1,0 +1,182 @@
+name: 添加 depotkeys
+
+# 放到 hhuijkyxkunm 仓库的 .github/workflows/add-depotkeys.yml
+# 用途：手动填入新的 depotId=密钥，自动按 depotId 数字顺序插入 depotkeys.json
+
+on:
+  workflow_dispatch:
+    inputs:
+      keys:
+        description: '要添加的密钥：每行一个 depotId=密钥（也支持粘贴 {"depotId":"密钥"} JSON）'
+        required: true
+        type: string
+      force:
+        description: 'depotId 已存在时是否覆盖（false 则跳过）'
+        required: false
+        default: 'false'
+        type: choice
+        options:
+          - 'false'
+          - 'true'
+      dry_run:
+        description: '只预览结果，不提交'
+        required: false
+        default: 'false'
+        type: choice
+        options:
+          - 'false'
+          - 'true'
+      commit_message:
+        description: '提交说明（留空自动生成）'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: add-depotkeys
+  cancel-in-progress: false
+
+jobs:
+  add:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出仓库
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 准备 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: 合并新密钥
+        id: merge
+        env:
+          INPUT_KEYS: ${{ inputs.keys }}
+          INPUT_FORCE: ${{ inputs.force }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, sys
+          from pathlib import Path
+
+          FILE = Path('depotkeys.json')
+          raw = os.environ.get('INPUT_KEYS', '') or ''
+          force = (os.environ.get('INPUT_FORCE', 'false') or '').strip().lower() == 'true'
+
+          # 解析输入：优先按整段 JSON，否则按每行 depotId=密钥
+          entries = {}
+          text = raw.strip()
+          if text.startswith('{'):
+              try:
+                  obj = json.loads(text)
+                  if isinstance(obj, dict):
+                      entries = {str(k).strip(): str(v).strip() for k, v in obj.items()}
+              except json.JSONDecodeError as e:
+                  print(f'::error::粘贴的 JSON 解析失败：{e}')
+                  sys.exit(1)
+          else:
+              for line_no, line in enumerate(text.splitlines(), 1):
+                  line = line.strip().strip(',').strip()
+                  if not line or line.startswith('#'):
+                      continue
+                  if '=' in line:
+                      k, v = line.split('=', 1)
+                  elif re.search(r'\s', line):
+                      k, v = re.split(r'\s+', line, 1)
+                  else:
+                      print(f'::error::第 {line_no} 行格式不对：{line}（应为 depotId=密钥）')
+                      sys.exit(1)
+                  entries[k.strip().strip('"')] = v.strip().strip('"')
+
+          # 校验
+          valid = {}
+          for k, v in entries.items():
+              if not re.fullmatch(r'\d+', k):
+                  print(f'::error::depotId 必须是纯数字：{k}')
+                  sys.exit(1)
+              if not re.fullmatch(r'[0-9a-fA-F]{64}', v):
+                  print(f'::error::depotId {k} 的密钥不是 64 位十六进制：{v}')
+                  sys.exit(1)
+              valid[k] = v.lower()
+
+          if not valid:
+              print('::error::没有可添加的密钥')
+              sys.exit(1)
+
+          data = {}
+          if FILE.exists():
+              with FILE.open('r', encoding='utf-8') as f:
+                  data = json.load(f)
+          if not isinstance(data, dict):
+              print('::error::depotkeys.json 不是对象结构')
+              sys.exit(1)
+
+          added, updated, skipped = [], [], []
+          for k, v in valid.items():
+              if k in data:
+                  if force and data[k] != v:
+                      data[k] = v
+                      updated.append(k)
+                  else:
+                      skipped.append(k)
+              else:
+                  data[k] = v
+                  added.append(k)
+
+          # 按 depotId 数字顺序重排（新密钥自动落到正确位置）
+          ordered = {k: data[k] for k in sorted(data.keys(), key=lambda x: int(x))}
+
+          changed = bool(added or updated)
+          if changed:
+              with FILE.open('w', encoding='utf-8', newline='\n') as f:
+                  json.dump(ordered, f, indent=2, ensure_ascii=False)
+                  f.write('\n')
+
+          def fmt(ids):
+              return ', '.join(ids) if ids else '无'
+
+          print(f'新增：{fmt(added)}')
+          print(f'覆盖：{fmt(updated)}')
+          print(f'跳过（已存在）：{fmt(skipped)}')
+
+          summary = Path(os.environ.get('GITHUB_STEP_SUMMARY', '/dev/null'))
+          with summary.open('a', encoding='utf-8') as f:
+              f.write('## depotkeys 更新结果\n\n')
+              f.write(f'- 新增：{fmt(added)}\n')
+              f.write(f'- 覆盖：{fmt(updated)}\n')
+              f.write(f'- 跳过：{fmt(skipped)}\n')
+              f.write(f'- 当前总条数：{len(ordered)}\n')
+
+          out = Path(os.environ['GITHUB_OUTPUT'])
+          with out.open('a', encoding='utf-8') as f:
+              f.write(f'changed={"true" if changed else "false"}\n')
+              f.write(f'added={len(added)}\n')
+              f.write(f'updated={len(updated)}\n')
+              f.write(f'skipped={len(skipped)}\n')
+          PY
+
+      - name: 校验 JSON
+        if: steps.merge.outputs.changed == 'true'
+        run: python3 -c "import json;json.load(open('depotkeys.json',encoding='utf-8'));print('depotkeys.json 合法')"
+
+      - name: 提交并推送
+        if: steps.merge.outputs.changed == 'true' && inputs.dry_run != 'true'
+        env:
+          COMMIT_MESSAGE: ${{ inputs.commit_message }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add depotkeys.json
+          MSG="$COMMIT_MESSAGE"
+          if [ -z "$MSG" ]; then
+            MSG="更新 depotkeys：新增 ${{ steps.merge.outputs.added }} 个，覆盖 ${{ steps.merge.outputs.updated }} 个"
+          fi
+          git commit -m "$MSG"
+          git push
+
+      - name: 预览（未提交）
+        if: steps.merge.outputs.changed == 'true' && inputs.dry_run == 'true'
+        run: echo "dry_run 已开启：结果仅预览，未提交。"
