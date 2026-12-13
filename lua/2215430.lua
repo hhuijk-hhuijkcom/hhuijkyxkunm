@@ -1,6 +1,6 @@
 --H-huijk
 --主游戏APPID: 2215430
-addappid(2215430) -- 主游戏
+addappid(2215430,0,"3d8bf68294a58b019329cd13f8fbd8d0e695a1645ec1d08cc3a3408ffe070853") -- 主游戏
 
 --depotsID
 addappid(228989,0,"ad69276eb476cf06c40312df7376d63deac0c838b9a2767005be8bb306ffb853")
