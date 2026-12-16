@@ -144,13 +144,20 @@ function loginSteam() {
 
 // ========== 改动1：调两次 depot，合并去重 ==========
 async function getDepotIdsFromSteam(appId) {
+  if (!steamReady) {
+    throw new Error('Steam 未登录成功（匿名登录失败或超时），无法获取 depot 信息');
+  }
   const oneShot = () => new Promise((resolve, reject) => {
     const timeout = setTimeout(() => reject(new Error('depot 超时')), 20000);
     steamClient.getProductInfo([appId], [], false, (err, apps) => {
       clearTimeout(timeout);
       if (err) { reject(err); return; }
       const app = apps && apps[appId];
-      const depots = app && app.appinfo && app.appinfo.depots;
+      if (!app || !app.appinfo) {
+        reject(new Error(`Steam 未返回 AppID ${appId} 的 product info`));
+        return;
+      }
+      const depots = app.appinfo.depots;
       resolve(depots ? Object.keys(depots).filter(k => !isNaN(k)).map(Number).sort((a, b) => a - b) : []);
     });
   });
@@ -235,14 +242,38 @@ const SHARED_DEPOT_IDS = new Set([
 function isSharedDepot(id) {
   return SHARED_DEPOT_IDS.has(Number(id));
 }
+// 解析主游戏密钥：
+// 1) depotkeys 里直接有主游戏 APPID 的密钥就用它；
+// 2) 没有的话，取主游戏本体仓库（排除公共依赖仓和 DLC 子仓库）中最小的那个仓库的密钥作为主游戏密钥；
+// 3) 都没有则返回 null（免费游戏或密钥未收录）。
+function getMainGameKey(appIdNum, depotIds, dlcDepotMap) {
+  if (depotKeys[appIdNum]) {
+    return { key: depotKeys[appIdNum], fromId: appIdNum, fromAppId: true };
+  }
+  const dlcDepotIds = new Set();
+  for (const dlcDepots of Object.values(dlcDepotMap || {})) {
+    for (const did of dlcDepots) dlcDepotIds.add(Number(did));
+  }
+  const baseKeyed = (depotIds || [])
+    .map(Number)
+    .filter(did => depotKeys[did] && !isSharedDepot(did) && !dlcDepotIds.has(did))
+    .sort((a, b) => a - b);
+  if (baseKeyed.length > 0) {
+    const did = baseKeyed[0];
+    return { key: depotKeys[did], fromId: did, fromAppId: false };
+  }
+  return null;
+}
 function generateLuaContent(appId, depotIds, dlcList, dlcDepotMap) {
   const appIdNum = parseInt(appId);
+  const mainKeyInfo = getMainGameKey(appIdNum, depotIds, dlcDepotMap);
   let lua = `--H-huijk\n`;
   lua += `--主游戏APPID: ${appId}\n`;
-  if (depotKeys[appIdNum]) {
-    lua += `addappid(${appIdNum},0,"${depotKeys[appIdNum]}") -- 主游戏\n`;
+  if (mainKeyInfo) {
+    const note = mainKeyInfo.fromAppId ? '主游戏' : `主游戏（密钥来自主仓库 ${mainKeyInfo.fromId}）`;
+    lua += `addappid(${appIdNum},0,"${mainKeyInfo.key}") -- ${note}\n`;
   } else {
-    lua += `addappid(${appIdNum}) -- 主游戏\n`;
+    lua += `addappid(${appIdNum}) -- 主游戏（无密钥）\n`;
   }
   lua += '\n--depotsID\n';
   const writtenDepots = new Set();
@@ -403,9 +434,11 @@ async function processAppId(appId) {
   const dlcList = (appData && appData.dlc && Array.isArray(appData.dlc)) ? appData.dlc : [];
   // steam-user 获取 depots（调两次合并）
   let depotIds = [];
+  let depotFetchError = null;
   try {
     depotIds = await getDepotIdsFromSteam(appIdNum);
   } catch (e) {
+    depotFetchError = e.message;
     console.log(`  ⚠️ 获取 depot 失败: ${e.message}`);
   }
   // 获取每个 DLC 的 depots（调两次合并）
@@ -418,18 +451,27 @@ async function processAppId(appId) {
     }
     await new Promise(r => setTimeout(r, 300));
   }
+  // 拿不到 depot 列表时不能当作“无密钥/免费游戏”处理，否则会生成缺少密钥的错误 lua（或误记入付费无密钥列表）
+  if (depotFetchError) {
+    throw new Error(`无法获取 depot 信息，无法判断密钥: ${depotFetchError}`);
+  }
   // 密钥检查
   // 修复：228989/228990 等公共依赖仓、以及 DLC 的子仓库都可能带 key，
   // 但它们不代表主游戏本体有密钥，不能作为生成 lua 的依据。
-  const hasMainKey = !!depotKeys[appIdNum];
+  const mainKeyInfo = getMainGameKey(appIdNum, depotIds, dlcDepotMap);
   const keyedDepots = depotIds.filter(did => depotKeys[did]);
   const dlcDepotIds = new Set(Object.values(dlcDepotMap).flat().map(Number));
   const baseDepotsWithKey = keyedDepots.filter(
     did => !isSharedDepot(did) && !dlcDepotIds.has(Number(did))
   );
-  const hasAnyKey = hasMainKey || baseDepotsWithKey.length > 0;
+  const hasAnyKey = !!mainKeyInfo;
   if (!hasAnyKey && keyedDepots.length > 0) {
     console.log(`  ⚠️ 仅命中公共/DLC 仓库密钥 (${keyedDepots.join(', ')})，不计为主游戏密钥`);
+  }
+  if (mainKeyInfo) {
+    console.log(`  🔑 主游戏密钥来源: ${mainKeyInfo.fromAppId ? `主游戏 APPID ${appIdNum}` : `主仓库 ${mainKeyInfo.fromId}`}（主游戏仓库共 ${baseDepotsWithKey.length} 个）`);
+  } else {
+    console.log(`  ℹ️ 主游戏无可用密钥（免费游戏，或 depotkeys 未收录其主仓库密钥）`);
   }
   const isComingSoon = appData && appData.release_date && appData.release_date.coming_soon === true;
   const free = appData ? (!isComingSoon && (!appData.price_overview || appData.price_overview.final === 0)) : false;
@@ -532,8 +574,15 @@ async function main() {
   try {
     await loginSteam();
   } catch (e) {
-    console.error('❌ Steam 登录失败:', e.message);
-    console.log('⚠️ 将仅使用 Steam Store API');
+    // 匿名登录失败时拿不到 depot 列表，无法判断主游戏/仓库密钥，
+    // 继续跑会生成只有 addappid(appId) 的“不需要密钥”错误 lua，或把有密钥的游戏误记为无密钥，所以直接终止。
+    console.error('❌ Steam 匿名登录失败:', e.message);
+    console.error('❌ 已终止本次生成，避免生成缺少密钥的错误 lua');
+    stats.endTime = new Date().toISOString();
+    try { fs.writeFileSync(STATS_FILE, JSON.stringify(stats, null, 2)); } catch (_) {}
+    await sendNotification(stats);
+    try { steamClient.logOff(); } catch (_) {}
+    process.exit(1);
   }
   const batch = IS_BATCH_OR_SINGLE ? allAppIds : allAppIds.slice(startIndex, startIndex + BATCH_SIZE);
   for (let i = 0; i < batch.length; i++) {
