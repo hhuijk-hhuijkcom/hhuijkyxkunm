@@ -142,8 +142,8 @@ function loginSteam() {
   return steamLogonPromise;
 }
 
-// ========== 改动1：调两次 depot，合并去重 ==========
-async function getDepotIdsFromSteam(appId) {
+// ========== 改动1：调两次 product info，合并去重（depot 列表 + listofdlc） ==========
+async function getProductInfoFromSteam(appId) {
   if (!steamReady) {
     throw new Error('Steam 未登录成功（匿名登录失败或超时），无法获取 depot 信息');
   }
@@ -157,18 +157,34 @@ async function getDepotIdsFromSteam(appId) {
         reject(new Error(`Steam 未返回 AppID ${appId} 的 product info`));
         return;
       }
-      const depots = app.appinfo.depots;
-      resolve(depots ? Object.keys(depots).filter(k => !isNaN(k)).map(Number).sort((a, b) => a - b) : []);
+      const appinfo = app.appinfo;
+      const depots = appinfo.depots;
+      const depotIds = depots ? Object.keys(depots).filter(k => !isNaN(k)).map(Number).sort((a, b) => a - b) : [];
+      // appinfo.extended.listofdlc 是 Steam 官方完整 DLC 列表（包含商店已下架的 DLC），比 Store API 的 dlc 字段更全
+      const rawList = appinfo.extended && appinfo.extended.listofdlc;
+      const listOfDlc = rawList
+        ? String(rawList).split(',').map(s => s.trim()).filter(s => /^\d+$/.test(s)).map(Number)
+        : [];
+      resolve({ depotIds, listOfDlc });
     });
   });
   const a = await oneShot();
   await new Promise(r => setTimeout(r, 800));
   const b = await oneShot();
-  const merged = [...new Set([...a, ...b])].sort((x, y) => x - y);
-  if (a.length !== b.length || merged.length !== a.length) {
-    console.log(`  🔄 depot 对比: 第1次=${a.length} 第2次=${b.length} 合并=${merged.length}`);
+  const merged = [...new Set([...a.depotIds, ...b.depotIds])].sort((x, y) => x - y);
+  if (a.depotIds.length !== b.depotIds.length || merged.length !== a.depotIds.length) {
+    console.log(`  🔄 depot 对比: 第1次=${a.depotIds.length} 第2次=${b.depotIds.length} 合并=${merged.length}`);
   }
-  return merged;
+  const listOfDlc = [...(a.listOfDlc.length > 0 ? a.listOfDlc : b.listOfDlc)];
+  for (const id of [...a.listOfDlc, ...b.listOfDlc]) {
+    if (!listOfDlc.includes(id)) listOfDlc.push(id);
+  }
+  return { depotIds: merged, listOfDlc };
+}
+
+async function getDepotIdsFromSteam(appId) {
+  const info = await getProductInfoFromSteam(appId);
+  return info.depotIds;
 }
 
 function httpRequest(hostname, urlPath, timeout = 10000) {
@@ -281,46 +297,22 @@ function generateLuaContent(appId, depotIds, dlcList, dlcDepotMap) {
       }
     });
   }
-  const dlcWithAllKeys = [];
-  const dlcWithoutAllKeys = [];
-  for (const [dlcId, dlcDepots] of Object.entries(dlcDepotMap)) {
-    const dlcDepotNum = dlcDepots.map(Number);
-    if (dlcDepotNum.length > 0 && dlcDepotNum.every(d => depotKeys[d])) {
-      dlcWithAllKeys.push({ id: Number(dlcId), depots: dlcDepotNum });
-    } else {
-      dlcWithoutAllKeys.push({ id: Number(dlcId), depots: dlcDepotNum });
-    }
+  // DLC：按完整 DLC 列表写出 addappid(dlcId)，其仓库密钥已在上方 --depotsID 中写出；
+  // 不再把无密钥的仓库（如平台/语言/空清单仓库）当成无仓库 DLC 写进 lua，避免 Steam 报错。
+  const dlcIds = [];
+  for (const rawId of dlcList || []) {
+    const id = Number(rawId);
+    if (!isNaN(id) && id > 0 && !dlcIds.includes(id)) dlcIds.push(id);
   }
-  if (dlcWithAllKeys.length > 0) {
-    lua += '\n--有多个子仓库的DLC ID都有密钥\n';
-    dlcWithAllKeys.forEach(dlc => {
-      const count = dlc.depots.length;
-      let comment = '';
-      if (count > 1) {
-        comment = ` -- 有${count}个子仓库且都有密钥`;
-      } else if (dlc.depots[0] !== dlc.id) {
-        comment = ' -- 唯一子仓库与DLC ID不同且有密钥';
-      }
-      lua += `addappid(${dlc.id})${comment}\n`;
-    });
+  for (const rawId of Object.keys(dlcDepotMap || {})) {
+    const id = Number(rawId);
+    if (!isNaN(id) && id > 0 && !dlcIds.includes(id)) dlcIds.push(id);
   }
-  const depotsWithoutKey = depotIds.filter(did => !depotKeys[did]);
-  dlcWithoutAllKeys.forEach(dlc => {
-    dlc.depots.forEach(did => {
-      if (!depotKeys[did] && !depotsWithoutKey.includes(did)) {
-        depotsWithoutKey.push(did);
-      }
-    });
-  });
-  if (depotsWithoutKey.length > 0 || dlcWithoutAllKeys.length > 0) {
-    lua += '\n--无仓库DLC\n';
-    depotsWithoutKey.forEach(depotId => {
-      lua += `addappid(${depotId})\n`;
-    });
-    dlcWithoutAllKeys.forEach(dlc => {
-      if (!depotsWithoutKey.includes(dlc.id)) {
-        lua += `addappid(${dlc.id}) -- DLC\n`;
-      }
+  const dlcLines = dlcIds.filter(id => !writtenDepots.has(id));
+  if (dlcLines.length > 0) {
+    lua += '\n--DLC\n';
+    dlcLines.forEach(id => {
+      lua += `addappid(${id})\n`;
     });
   }
   const tokenIds = [];
@@ -446,15 +438,27 @@ async function processAppId(appId) {
   };
   // Steam Store API 获取 DLC 和价格（调两次合并）
   const appData = await getAppInfo(appId);
-  const dlcList = (appData && appData.dlc && Array.isArray(appData.dlc)) ? appData.dlc : [];
-  // steam-user 获取 depots（调两次合并）
+  const storeDlcList = (appData && appData.dlc && Array.isArray(appData.dlc)) ? appData.dlc : [];
+  // steam-user 获取 depots 和完整 DLC 列表（调两次合并）
   let depotIds = [];
+  let steamListOfDlc = [];
   let depotFetchError = null;
   try {
-    depotIds = await getDepotIdsFromSteam(appIdNum);
+    const mainInfo = await getProductInfoFromSteam(appIdNum);
+    depotIds = mainInfo.depotIds;
+    steamListOfDlc = mainInfo.listOfDlc;
   } catch (e) {
     depotFetchError = e.message;
     console.log(`  ⚠️ 获取 depot 失败: ${e.message}`);
+  }
+  // DLC 列表合并：以 appinfo.extended.listofdlc 为主（包含商店已下架的 DLC），再补充 Store API 返回的 dlc
+  const dlcList = [];
+  for (const rawId of [...steamListOfDlc, ...storeDlcList]) {
+    const id = Number(rawId);
+    if (!isNaN(id) && id > 0 && !dlcList.includes(id)) dlcList.push(id);
+  }
+  if (dlcList.length > 0) {
+    console.log(`  📦 DLC 列表 (${dlcList.length}): ${dlcList.join(', ')}`);
   }
   // 获取每个 DLC 的 depots（调两次合并）
   const dlcDepotMap = {};
