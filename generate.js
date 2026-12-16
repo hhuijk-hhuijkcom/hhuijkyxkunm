@@ -242,38 +242,27 @@ const SHARED_DEPOT_IDS = new Set([
 function isSharedDepot(id) {
   return SHARED_DEPOT_IDS.has(Number(id));
 }
-// 解析主游戏密钥：
-// 1) depotkeys 里直接有主游戏 APPID 的密钥就用它；
-// 2) 没有的话，取主游戏本体仓库（排除公共依赖仓和 DLC 子仓库）中最小的那个仓库的密钥作为主游戏密钥；
-// 3) 都没有则返回 null（免费游戏或密钥未收录）。
-function getMainGameKey(appIdNum, depotIds, dlcDepotMap) {
-  if (depotKeys[appIdNum]) {
-    return { key: depotKeys[appIdNum], fromId: appIdNum, fromAppId: true };
-  }
+// 解析主游戏本体仓库的密钥（排除公共依赖仓和 DLC 子仓库），供密钥判断使用；
+// 注意：只有当 depotkeys 里主游戏 APPID 本身有密钥时才在“主游戏”行显示密钥，
+// 主游戏本身无需密钥时（密钥只挂在仓库上）主游戏行不显示密钥。
+function getBaseDepotsWithKey(depotIds, dlcDepotMap) {
   const dlcDepotIds = new Set();
   for (const dlcDepots of Object.values(dlcDepotMap || {})) {
     for (const did of dlcDepots) dlcDepotIds.add(Number(did));
   }
-  const baseKeyed = (depotIds || [])
+  return (depotIds || [])
     .map(Number)
     .filter(did => depotKeys[did] && !isSharedDepot(did) && !dlcDepotIds.has(did))
     .sort((a, b) => a - b);
-  if (baseKeyed.length > 0) {
-    const did = baseKeyed[0];
-    return { key: depotKeys[did], fromId: did, fromAppId: false };
-  }
-  return null;
 }
 function generateLuaContent(appId, depotIds, dlcList, dlcDepotMap) {
   const appIdNum = parseInt(appId);
-  const mainKeyInfo = getMainGameKey(appIdNum, depotIds, dlcDepotMap);
   let lua = `--H-huijk\n`;
   lua += `--主游戏APPID: ${appId}\n`;
-  if (mainKeyInfo) {
-    const note = mainKeyInfo.fromAppId ? '主游戏' : `主游戏（密钥来自主仓库 ${mainKeyInfo.fromId}）`;
-    lua += `addappid(${appIdNum},0,"${mainKeyInfo.key}") -- ${note}\n`;
+  if (depotKeys[appIdNum]) {
+    lua += `addappid(${appIdNum},0,"${depotKeys[appIdNum]}") -- 主游戏\n`;
   } else {
-    lua += `addappid(${appIdNum}) -- 主游戏（无密钥）\n`;
+    lua += `addappid(${appIdNum}) -- 主游戏\n`;
   }
   lua += '\n--depotsID\n';
   const writtenDepots = new Set();
@@ -399,6 +388,20 @@ async function sendNotification(stats) {
   } catch (e) { console.log('通知发送失败:', e.message); }
 }
 
+// 从已有 lua 里提取主游戏行上真实存在的密钥（忽略旧版兜底生成、带“密钥来自主仓库”注释的行）
+function extractMainGameKeyFromLua(luaContent, appId) {
+  if (!luaContent) return null;
+  const lines = luaContent.split('\n');
+  for (const line of lines) {
+    const m = line.match(new RegExp(`addappid\\s*\\(\\s*${appId}\\s*,\\s*0\\s*,\\s*"([^"]+)"\\s*\\)`));
+    if (m) {
+      if (line.includes('密钥来自主仓库')) return null;
+      return m[1];
+    }
+  }
+  return null;
+}
+
 async function processAppId(appId) {
   const appIdNum = parseInt(appId);
   stats.total++;
@@ -409,6 +412,18 @@ async function processAppId(appId) {
     console.log(`  ⏭️ 已存在 ${existingLabel}，跳过（如需重新生成请把工作流模式选为“替换（覆盖）”或设置 FORCE_REGEN=true）`);
     stats.skipped++;
     return;
+  }
+  // 保护：现有 lua 主游戏行带真实密钥（说明主游戏需要密钥），而当前 depotkeys 缺少该主游戏密钥时，
+  // 不要重新生成缺少主游戏密钥的 lua，否则 Steam 会提示加密 lua 无效。
+  if (existingPath && !depotKeys[appIdNum]) {
+    let oldContent = '';
+    try { oldContent = fs.readFileSync(existingPath, 'utf-8'); } catch (_) {}
+    const oldMainKey = extractMainGameKeyFromLua(oldContent, appId);
+    if (oldMainKey) {
+      console.log(`  ⛔ ${existingLabel} 主游戏行带密钥，但仓库 depotkeys 缺少 ${appId} 的主游戏密钥，生成会变成无效 lua，本次不生成/不覆盖`);
+      stats.skipped++;
+      return;
+    }
   }
   if (existingPath) {
     console.log(`  ♻️ 已存在 ${existingLabel}，按“替换（覆盖）”模式重新生成并比对差异`);
@@ -458,18 +473,17 @@ async function processAppId(appId) {
   // 密钥检查
   // 修复：228989/228990 等公共依赖仓、以及 DLC 的子仓库都可能带 key，
   // 但它们不代表主游戏本体有密钥，不能作为生成 lua 的依据。
-  const mainKeyInfo = getMainGameKey(appIdNum, depotIds, dlcDepotMap);
+  const hasMainKey = !!depotKeys[appIdNum];
   const keyedDepots = depotIds.filter(did => depotKeys[did]);
-  const dlcDepotIds = new Set(Object.values(dlcDepotMap).flat().map(Number));
-  const baseDepotsWithKey = keyedDepots.filter(
-    did => !isSharedDepot(did) && !dlcDepotIds.has(Number(did))
-  );
-  const hasAnyKey = !!mainKeyInfo;
+  const baseDepotsWithKey = getBaseDepotsWithKey(depotIds, dlcDepotMap);
+  const hasAnyKey = hasMainKey || baseDepotsWithKey.length > 0;
   if (!hasAnyKey && keyedDepots.length > 0) {
     console.log(`  ⚠️ 仅命中公共/DLC 仓库密钥 (${keyedDepots.join(', ')})，不计为主游戏密钥`);
   }
-  if (mainKeyInfo) {
-    console.log(`  🔑 主游戏密钥来源: ${mainKeyInfo.fromAppId ? `主游戏 APPID ${appIdNum}` : `主仓库 ${mainKeyInfo.fromId}`}（主游戏仓库共 ${baseDepotsWithKey.length} 个）`);
+  if (hasMainKey) {
+    console.log(`  🔑 主游戏行显示密钥（主游戏 APPID ${appIdNum} 有密钥）`);
+  } else if (baseDepotsWithKey.length > 0) {
+    console.log(`  ℹ️ 主游戏行不显示密钥（主游戏本身无需密钥），密钥挂在 ${baseDepotsWithKey.length} 个主仓库上`);
   } else {
     console.log(`  ℹ️ 主游戏无可用密钥（免费游戏，或 depotkeys 未收录其主仓库密钥）`);
   }
