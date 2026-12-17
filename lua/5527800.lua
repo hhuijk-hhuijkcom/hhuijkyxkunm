@@ -1,0 +1,7 @@
+--H-huijk
+--主游戏APPID: 5527800
+addappid(5527800) -- 主游戏
+
+--depotsID
+addappid(228989,0,"ad69276eb476cf06c40312df7376d63deac0c838b9a2767005be8bb306ffb853")
+addappid(5527801,0,"956b47c7cb6e1fdcbb175db9b87c257204df48234900163d95e21f1031322d8a")
