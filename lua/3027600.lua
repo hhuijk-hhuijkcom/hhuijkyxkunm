@@ -1,0 +1,6 @@
+--H-huijk
+--主游戏APPID: 3027600
+addappid(3027600) -- 主游戏
+
+--depotsID
+addappid(3027601,0,"155d25dda145435e58e83618d31eb540d097627233eddaf86913f8465643ab36")
