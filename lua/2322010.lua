@@ -1,0 +1,17 @@
+--H-huijk
+--主游戏APPID: 2322010
+addappid(2322010) -- 主游戏
+
+--depotsID
+addappid(228989,0,"ad69276eb476cf06c40312df7376d63deac0c838b9a2767005be8bb306ffb853")
+addappid(2322011,0,"78758c85a2a8b04770fb4fe430ac7a215a959b72e496d94f6a0ec5ac38066f49")
+addappid(2974311,0,"fadc9bf7352e7ae30b2451f6605c9cc89ea27b23388f2788cd5223df14bac32f")
+
+--DLC
+addappid(2974320)
+addappid(2974330)
+addappid(2974340)
+addappid(2974310)
+
+--Token
+addtoken(2974340,"14621696841799701455")
