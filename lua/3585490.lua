@@ -1,0 +1,6 @@
+--H-huijk
+--主游戏APPID: 3585490
+addappid(3585490,0,"acd139fa7da91b9a17ce26ff94afc87b8bcf253ad5bf2b4f358bfd0a4ea0b746") -- 主游戏
+
+--depotsID
+addappid(3585491,0,"835c3dc6a12c91c3c950958a4e8abea63784223801b9110394911902c22c332a")
