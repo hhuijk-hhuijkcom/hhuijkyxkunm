@@ -46,10 +46,12 @@ jobs:
           fetch-depth: 0
           token: ${{ secrets.PUSH_TOKEN || github.token }}
 
+      - name: 确保 cryptography 可用
+        run: python3 -c "import cryptography" 2>/dev/null || pip install --quiet cryptography
+
       - name: 下载 -> 合并根目录 -> 归档快照
         env:
-          APPACCESSTOKENS_URL: https://pan.qzyun.net/f/d/xPwpXin/appaccesstokens.json
-          DEPOTKEYS_URL: https://pan.qzyun.net/f/d/zl2vLcw/depotkeys.json
+          TOOLBOX_URL: https://raw.githubusercontent.com/BIAO-001/SteamToolbox/main/toolbox3.txt
           ARCHIVE_ROOT: keys
           ARCHIVE_NAME: ${{ inputs.folder }}
           SYNC_ROOT: ${{ inputs.sync_root || 'true' }}
@@ -57,9 +59,10 @@ jobs:
           COMPRESS_SNAPSHOT: ${{ inputs.compress_snapshot || 'true' }}
         run: |
           python3 - <<'PYEOF'
-          import os, re, sys, time, gzip, json, hashlib, urllib.request
+          import os, re, sys, time, gzip, json, base64, hashlib, urllib.request
           from datetime import datetime, timedelta, timezone
 
+          TOOLBOX_URL = os.environ["TOOLBOX_URL"].strip()
           ARCHIVE_ROOT = (os.environ.get("ARCHIVE_ROOT") or "keys").strip()
           ARCHIVE_NAME = (os.environ.get("ARCHIVE_NAME") or "").strip()
           SYNC_ROOT = (os.environ.get("SYNC_ROOT") or "true").strip().lower() == "true"
@@ -74,11 +77,8 @@ jobs:
               "depotkeys":       "depotkeys.json",
           }
 
-          # 只下载这两个文件，直接使用固定链接
-          URLS = {
-              "appaccesstokens": (os.environ.get("APPACCESSTOKENS_URL") or "").strip(),
-              "depotkeys":       (os.environ.get("DEPOTKEYS_URL") or "").strip(),
-          }
+          # STBENC1 配置的固定 AES-256-GCM 密钥（程序内置常量）
+          STB_KEY = b"STB-Toolbox2.Cipher.AES256.GCMK!"
 
           CST = timezone(timedelta(hours=8))
           now = datetime.now(CST)
@@ -98,12 +98,48 @@ jobs:
                           time.sleep(3 * (i + 1))
               raise last
 
-          # ---------- 1) 下载 + 校验（任一环节异常就跳过，绝不动老数据） ----------
+          def decode_config(raw_bytes):
+              """解析 toolbox3.txt：STBENC1: 开头则 AES-256-GCM 解密，否则按明文返回"""
+              txt = raw_bytes.decode("utf-8-sig", errors="replace").strip()
+              if not txt.startswith("STBENC1:"):
+                  return txt
+              blob = base64.b64decode(txt[len("STBENC1:"):].strip())
+              if len(blob) < 28:
+                  raise ValueError("STBENC1 数据长度不足")
+              nonce, ct, tag = blob[:12], blob[12:-16], blob[-16:]
+              from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+              return AESGCM(STB_KEY).decrypt(nonce, ct + tag, None).decode("utf-8")
+
+          # ---------- 1) 拉取并解密配置，解析出两个文件的实时下载链接 ----------
+          try:
+              raw = fetch(TOOLBOX_URL, 30)
+              plain = decode_config(raw)
+          except Exception as e:
+              print("::error::下载/解密配置失败：{}".format(e))
+              sys.exit(1)
+
+          links = {}
+          for line in plain.splitlines():
+              line = line.strip()
+              if not line:
+                  continue
+              parts = re.split(r"[：:]", line, maxsplit=1)
+              if len(parts) != 2:
+                  continue
+              key = parts[0].strip()
+              val = parts[1].strip()
+              if key in TARGETS and val.lower().startswith(("http://", "https://")):
+                  links[key] = val
+
+          for key in TARGETS:
+              print("LINK: {} -> {}".format(key, links.get(key, "(未找到)")))
+
+          # ---------- 2) 下载 + 校验（任一环节异常就跳过，绝不动老数据） ----------
           payloads = {}
           for key, out_name in TARGETS.items():
-              url = URLS.get(key)
+              url = links.get(key)
               if not url:
-                  print("::warning::{} 未配置下载链接，跳过。".format(key))
+                  print("::warning::配置里没有找到 {} 的下载链接，跳过。".format(key))
                   continue
               try:
                   data = fetch(url, 60)
@@ -131,7 +167,7 @@ jobs:
               print("本次没有拿到任何有效文件，仓库不做任何改动。")
               sys.exit(0)
 
-          # ---------- 2) 与根目录现有数据合并（默认只补缺失 ID，不替换已有值） ----------
+          # ---------- 3) 与根目录现有数据合并（默认只补缺失 ID，不替换已有值） ----------
           stats = {}
           changed = False
           for key, out_name in TARGETS.items():
@@ -185,7 +221,7 @@ jobs:
                   print("SKIP ROOT: {}（sync_root=false，只做快照）".format(out_name))
                   stats[key] = (0, 0, "-", "snapshot-only")
 
-          # ---------- 3) 归档快照：有实际变化、或还没有任何快照时才新增目录 ----------
+          # ---------- 4) 归档快照：有实际变化、或还没有任何快照时才新增目录 ----------
           existing_snapshots = []
           if os.path.isdir(ARCHIVE_ROOT):
               existing_snapshots = [d for d in os.listdir(ARCHIVE_ROOT)
