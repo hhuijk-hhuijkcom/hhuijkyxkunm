@@ -2,7 +2,8 @@ name: 获取key
 
 on:
   schedule:
-    - cron: "0 19 * * *"   # 北京时间 03:00
+    # 每 5 分钟检查一次（GitHub Actions 支持的最小间隔；实际触发可能会有几分钟延迟）
+    - cron: "*/5 * * * *"
   workflow_dispatch:        # 也支持在 Actions 页面手动运行
     inputs:
       folder:
@@ -29,9 +30,15 @@ on:
 permissions:
   contents: write
 
+# 防止上一次还没跑完时又启动一次，避免并发冲突
+concurrency:
+  group: fetch-keys
+  cancel-in-progress: false
+
 jobs:
   sync:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: 拉取仓库
         uses: actions/checkout@v4
@@ -41,7 +48,8 @@ jobs:
 
       - name: 下载 -> 合并根目录 -> 归档快照
         env:
-          TOOLBOX_URL: https://raw.githubusercontent.com/BIAO-001/SteamToolbox/main/toolbox3.txt
+          APPACCESSTOKENS_URL: https://pan.qzyun.net/f/d/xPwpXin/appaccesstokens.json
+          DEPOTKEYS_URL: https://pan.qzyun.net/f/d/zl2vLcw/depotkeys.json
           ARCHIVE_ROOT: keys
           ARCHIVE_NAME: ${{ inputs.folder }}
           SYNC_ROOT: ${{ inputs.sync_root || 'true' }}
@@ -52,7 +60,6 @@ jobs:
           import os, re, sys, gzip, json, hashlib, urllib.request
           from datetime import datetime, timedelta, timezone
 
-          TOOLBOX_URL = os.environ["TOOLBOX_URL"].strip()
           ARCHIVE_ROOT = (os.environ.get("ARCHIVE_ROOT") or "keys").strip()
           ARCHIVE_NAME = (os.environ.get("ARCHIVE_NAME") or "").strip()
           SYNC_ROOT = (os.environ.get("SYNC_ROOT") or "true").strip().lower() == "true"
@@ -67,6 +74,12 @@ jobs:
               "depotkeys":       "depotkeys.json",
           }
 
+          # 只下载这两个文件，直接使用固定链接
+          URLS = {
+              "appaccesstokens": (os.environ.get("APPACCESSTOKENS_URL") or "").strip(),
+              "depotkeys":       (os.environ.get("DEPOTKEYS_URL") or "").strip(),
+          }
+
           CST = timezone(timedelta(hours=8))
           now = datetime.now(CST)
 
@@ -76,32 +89,12 @@ jobs:
               })
               return urllib.request.urlopen(req, timeout=timeout).read()
 
-          # ---------- 1) 解析 toolbox3.txt ----------
-          try:
-              raw = fetch(TOOLBOX_URL, 30).decode("utf-8-sig", errors="replace")
-          except Exception as e:
-              print("::error::Cannot download toolbox3.txt: {}".format(e))
-              sys.exit(1)
-
-          links = {}
-          for line in raw.splitlines():
-              line = line.strip()
-              if not line:
-                  continue
-              parts = re.split(r"[：:]", line, maxsplit=1)
-              if len(parts) != 2:
-                  continue
-              key = parts[0].strip()
-              val = parts[1].strip()
-              if key in TARGETS and val.lower().startswith(("http://", "https://")):
-                  links[key] = val
-
-          # ---------- 2) 下载 + 校验（任一环节异常就跳过，绝不动老数据） ----------
+          # ---------- 1) 下载 + 校验（任一环节异常就跳过，绝不动老数据） ----------
           payloads = {}
           for key, out_name in TARGETS.items():
-              url = links.get(key)
+              url = URLS.get(key)
               if not url:
-                  print("::warning::{} not found in toolbox3.txt, skipped.".format(key))
+                  print("::warning::{} 未配置下载链接，跳过。".format(key))
                   continue
               try:
                   data = fetch(url, 60)
@@ -112,7 +105,7 @@ jobs:
                   print("::warning::{} is empty, skipped.".format(key))
                   continue
               head = data[:2048].lstrip().lower()
-              if head.startswith(b"<html") or head.startswith(b"<!doctype html"):
+              if head.startswith(b"<html") or head.startswith(b"<!doctype html") or head.startswith(b"<a href"):
                   print("::warning::{} returned an HTML page (expired link / captcha), skipped.".format(key))
                   continue
               try:
@@ -129,7 +122,7 @@ jobs:
               print("本次没有拿到任何有效文件，仓库不做任何改动。")
               sys.exit(0)
 
-          # ---------- 3) 与根目录现有数据合并（默认只补缺失 ID，不替换已有值） ----------
+          # ---------- 2) 与根目录现有数据合并（默认只补缺失 ID，不替换已有值） ----------
           stats = {}
           changed = False
           for key, out_name in TARGETS.items():
@@ -183,7 +176,7 @@ jobs:
                   print("SKIP ROOT: {}（sync_root=false，只做快照）".format(out_name))
                   stats[key] = (0, 0, "-", "snapshot-only")
 
-          # ---------- 4) 归档快照：有实际变化、或还没有任何快照时才新增目录 ----------
+          # ---------- 3) 归档快照：有实际变化、或还没有任何快照时才新增目录 ----------
           existing_snapshots = []
           if os.path.isdir(ARCHIVE_ROOT):
               existing_snapshots = [d for d in os.listdir(ARCHIVE_ROOT)
